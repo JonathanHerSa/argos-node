@@ -45,6 +45,8 @@ function createArgos(options = {}) {
     slowTraceMs: 500,
     traceSampleRate: 0.05,
     reportUnauthorized: false,
+    performanceSummary: true,
+    securityEvents: true,
     fetch: globalThis.fetch,
     ...options,
   };
@@ -196,9 +198,9 @@ function createArgos(options = {}) {
           if (!route) return;
           const status = response.statusCode;
           const end = now();
-          summarize(request.method, route, end - started, status >= 500);
+          if (config.performanceSummary) summarize(request.method, route, end - started, status >= 500);
           sendTrace(request.method, route, status, started, end, store.steps);
-          if (status === 403 || (status === 401 && config.reportUnauthorized)) {
+          if (config.securityEvents && (status === 403 || (status === 401 && config.reportUnauthorized))) {
             securityEvent({
               type: status === 403 ? 'forbidden' : 'unauthorized',
               ip: request.ip,

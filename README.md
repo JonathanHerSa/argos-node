@@ -6,7 +6,7 @@ dependencias. Sin `ARGOS_URL` y `ARGOS_INGEST_TOKEN` no hace nada, y nunca inter
 ## Instalación
 
 ```bash
-npm install https://github.com/JonathanHerSa/argos-node/archive/refs/tags/v0.1.0.tar.gz
+npm install https://github.com/JonathanHerSa/argos-node/archive/refs/tags/v0.2.0.tar.gz
 ```
 
 La dirección del archivo funciona también en imágenes sin git, como `node:slim`.
@@ -59,6 +59,7 @@ las consultas lentas se limitan a 30 por minuto cada uno.
 | `traceSampleRate` | 0.05 |
 | `flushMs` | 60000 |
 | `reportUnauthorized` (manda también los 401) | `false` |
+| `performanceSummary`, `securityEvents` | `true`; ponlos en `false` si otro emisor ya los manda y solo quieres trazas |
 
 ## Licencia
 

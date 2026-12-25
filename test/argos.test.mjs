@@ -127,3 +127,11 @@ test('loads with require, as a compiled NestJS does', () => {
   const require = createRequire(import.meta.url);
   assert.equal(typeof require('..').createArgos, 'function');
 });
+
+test('can send traces only, next to an emitter that already reports the rest', async () => {
+  const { argos, sent } = setup({ performanceSummary: false, securityEvents: false });
+  await serve(argos, request(), 403);
+  await serve(argos, request(), 500);
+  await argos.flush();
+  assert.deepEqual(sent.map((call) => call.endpoint), ['otlp/v1/traces']);
+});
