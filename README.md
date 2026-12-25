@@ -6,8 +6,10 @@ dependencias. Sin `ARGOS_URL` y `ARGOS_INGEST_TOKEN` no hace nada, y nunca inter
 ## Instalación
 
 ```bash
-npm install github:JonathanHerSa/argos-node#v0.1.0
+npm install https://github.com/JonathanHerSa/argos-node/archive/refs/tags/v0.1.0.tar.gz
 ```
+
+La dirección del archivo funciona también en imágenes sin git, como `node:slim`.
 
 ## Uso con Express o Nest
 
