@@ -1,0 +1,11 @@
+{
+  "name": "@t3zcadev/argos-node",
+  "version": "0.1.0",
+  "description": "Errores, rendimiento, consultas lentas, seguridad y trazas de Node hacia Argos.",
+  "type": "module",
+  "exports": { ".": { "types": "./src/index.d.ts", "default": "./src/index.js" } },
+  "files": ["src"],
+  "engines": { "node": ">=18" },
+  "scripts": { "test": "node --test" },
+  "license": "UNLICENSED"
+}

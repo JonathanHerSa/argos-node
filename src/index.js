@@ -1,0 +1,253 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomBytes } from 'node:crypto';
+
+import { createClient } from './client.js';
+import { clean, cleanSql } from './sanitize.js';
+
+const MAX_PER_MINUTE = 30;
+const MAX_STEPS = 100;
+const MAX_ROUTES = 500;
+const MAX_SAMPLES = 1000;
+const MAX_EVENTS = 1000;
+
+const now = () => performance.timeOrigin + performance.now();
+const nanos = (ms) => `${Math.round(ms * 1000)}000`;
+const hourOf = (date) => `${date.toISOString().slice(0, 13)}:00:00Z`;
+const percentile = (sorted, p) => sorted[Math.max(0, Math.ceil((p / 100) * sorted.length) - 1)];
+const attributes = (values) =>
+  Object.entries(values).map(([key, value]) => ({ key, value: { stringValue: String(value) } }));
+
+/** Route template of an Express or Nest request; the real URL never leaves. */
+function routeOf(request) {
+  const path = request.route?.path;
+  return typeof path === 'string' ? `${request.baseUrl ?? ''}${path}` || '/' : undefined;
+}
+
+function userIdOf(user) {
+  const id = user?.id;
+  if (id === undefined || id === null) return undefined;
+  const text = String(id);
+  return text && !text.includes('@') ? text.slice(0, 200) : undefined;
+}
+
+export function createArgos(options = {}) {
+  const config = {
+    url: process.env.ARGOS_URL ?? '',
+    token: process.env.ARGOS_INGEST_TOKEN ?? '',
+    environment: process.env.NODE_ENV ?? 'production',
+    release: process.env.ARGOS_RELEASE ?? '',
+    platform: 'other',
+    timeoutMs: 2000,
+    flushMs: 60_000,
+    slowQueryMs: 1000,
+    slowTraceMs: 500,
+    traceSampleRate: 0.05,
+    fetch: globalThis.fetch,
+    ...options,
+  };
+  const active = config.enabled !== false && config.url !== '' && config.token !== '';
+  const client = active ? createClient(config) : null;
+  const context = new AsyncLocalStorage();
+  const routes = new Map();
+  let events = [];
+  const budgets = {};
+
+  /** A storm of the same failure must not become a storm towards Argos. */
+  function allowed(kind) {
+    const minute = Math.floor(Date.now() / 60_000);
+    const budget = budgets[kind]?.minute === minute ? budgets[kind] : (budgets[kind] = { minute, used: 0 });
+    budget.used += 1;
+    return budget.used <= MAX_PER_MINUTE;
+  }
+
+  const safely = (work) => {
+    try {
+      if (client) work();
+    } catch {
+      // Telemetry never breaks the host application.
+    }
+  };
+
+  function step(name, milliseconds, failed, values) {
+    const store = context.getStore();
+    if (!store || store.steps.length >= MAX_STEPS) return;
+    const end = now();
+    store.steps.push({ name, start: end - milliseconds, end, failed, values });
+  }
+
+  function captureError(error, details = {}) {
+    safely(() => {
+      if (!allowed('errors')) return;
+      const thrown = error instanceof Error ? error : new Error(String(error));
+      client.post('errors', {
+        occurredAt: new Date().toISOString(),
+        level: details.level ?? 'error',
+        message: clean(thrown.message || thrown.name, 1000),
+        exceptionClass: (thrown.constructor?.name ?? 'Error').slice(0, 500),
+        stack: thrown.stack ? clean(thrown.stack, 8000) : undefined,
+        route: details.route ?? context.getStore()?.route(),
+        method: details.method,
+        statusCode: details.statusCode,
+        userId: userIdOf({ id: details.userId }),
+        environment: config.environment.slice(0, 100),
+        release: config.release.slice(0, 100) || undefined,
+        platform: config.platform,
+      });
+    });
+  }
+
+  /** `sql` should carry placeholders; literals are removed again here just in case. */
+  function query(sql, milliseconds, system = 'sql') {
+    safely(() => {
+      const text = cleanSql(sql);
+      step(`${text.split(' ')[0]} ${system}`, milliseconds, false, { 'db.system': system, 'db.statement': text });
+      if (milliseconds >= config.slowQueryMs && allowed('slow')) {
+        client.post('slow-queries', {
+          fingerprint: text,
+          durationMs: Math.round(milliseconds),
+          route: context.getStore()?.route(),
+        });
+      }
+    });
+  }
+
+  function securityEvent(event) {
+    safely(() => {
+      if (!event.ip || events.length >= MAX_EVENTS) return;
+      events.push({ occurredAt: new Date().toISOString(), ...event });
+    });
+  }
+
+  function instrumentFetch(original = globalThis.fetch) {
+    return async (input, init) => {
+      const started = now();
+      let status;
+      try {
+        const response = await original(input, init);
+        status = response.status;
+        return response;
+      } finally {
+        safely(() => {
+          const host = new URL(input.url ?? input).hostname;
+          const method = (init?.method ?? input.method ?? 'GET').toUpperCase();
+          step(`${method} ${host}`, now() - started, status === undefined || status >= 500, {
+            'http.request.method': method,
+            'server.address': host,
+            ...(status && { 'http.response.status_code': status }),
+          });
+        });
+      }
+    };
+  }
+
+  function summarize(method, route, milliseconds, failed) {
+    const hourBucket = hourOf(new Date());
+    const key = `${hourBucket} ${method} ${route}`;
+    let bucket = routes.get(key);
+    if (!bucket) {
+      if (routes.size >= MAX_ROUTES) return;
+      routes.set(key, (bucket = { route, method, hourBucket, count: 0, errorCount: 0, samples: [], sent: 0 }));
+    }
+    bucket.count += 1;
+    if (failed) bucket.errorCount += 1;
+    if (bucket.samples.length < MAX_SAMPLES) bucket.samples.push(milliseconds);
+    else bucket.samples[Math.floor(Math.random() * MAX_SAMPLES)] = milliseconds;
+  }
+
+  function sendTrace(method, route, status, start, end, steps) {
+    const failed = status >= 500;
+    if (!failed && end - start < config.slowTraceMs && Math.random() >= config.traceSampleRate) return;
+    const traceId = randomBytes(16).toString('hex');
+    const rootId = randomBytes(8).toString('hex');
+    const span = (spanId, parentSpanId, name, kind, from, to, error, values) => ({
+      traceId,
+      spanId,
+      parentSpanId,
+      name,
+      kind,
+      startTimeUnixNano: nanos(from),
+      endTimeUnixNano: nanos(to),
+      status: { code: error ? 2 : 1 },
+      attributes: attributes(values),
+    });
+    const root = span(rootId, undefined, `${method} ${route}`, 2, start, end, failed, {
+      'http.request.method': method,
+      'http.route': route,
+      'http.response.status_code': status,
+    });
+    const children = steps.map((item) =>
+      span(randomBytes(8).toString('hex'), rootId, item.name, 3, Math.max(start, item.start), item.end, item.failed, item.values),
+    );
+    client.post('otlp/v1/traces', { resourceSpans: [{ scopeSpans: [{ spans: [root, ...children] }] }] });
+  }
+
+  /** Express, Nest on Express, or anything with `(req, res, next)`. Mount it first. */
+  function middleware() {
+    return (request, response, next) => {
+      if (!client) return next();
+      const store = { steps: [], route: () => routeOf(request) };
+      const started = now();
+      response.once('finish', () =>
+        safely(() => {
+          const route = routeOf(request);
+          if (!route) return;
+          const status = response.statusCode;
+          const end = now();
+          summarize(request.method, route, end - started, status >= 500);
+          sendTrace(request.method, route, status, started, end, store.steps);
+          if (status === 403 || status === 401) {
+            securityEvent({
+              type: status === 403 ? 'forbidden' : 'unauthorized',
+              ip: request.ip,
+              userId: userIdOf(request.user),
+              userAgent: request.headers?.['user-agent']?.slice(0, 500),
+              route,
+              statusCode: status,
+            });
+          }
+        }),
+      );
+      return context.run(store, next);
+    };
+  }
+
+  /** Express error handler: mount after the routes. It reports and passes the error on. */
+  function errorHandler() {
+    return (error, request, response, next) => {
+      const statusCode = error?.status ?? error?.statusCode ?? 500;
+      if (statusCode >= 500) {
+        captureError(error, {
+          route: routeOf(request),
+          method: request.method,
+          statusCode,
+          userId: userIdOf(request.user),
+        });
+      }
+      next(error);
+    };
+  }
+
+  /** Sends what is accumulated and waits for it. Call it before the process ends. */
+  async function flush() {
+    safely(() => {
+      const items = [];
+      for (const [key, bucket] of routes) {
+        if (bucket.sent !== bucket.count) {
+          const sorted = [...bucket.samples].sort((a, b) => a - b);
+          const { route, method, hourBucket, count, errorCount } = bucket;
+          const at = (p) => Math.round(percentile(sorted, p));
+          items.push({ route, method, hourBucket, count, errorCount, p50Ms: at(50), p95Ms: at(95), p99Ms: at(99) });
+          bucket.sent = bucket.count;
+        }
+        if (bucket.hourBucket !== hourOf(new Date())) routes.delete(key);
+      }
+      for (let from = 0; from < items.length; from += 200) client.post('performance', { items: items.slice(from, from + 200) });
+      while (events.length > 0) client.post('security', { events: events.splice(0, 200) });
+    });
+    await client?.settle();
+  }
+
+  if (active && config.flushMs > 0) setInterval(() => void flush(), config.flushMs).unref();
+
+  return { active, captureError, query, securityEvent, instrumentFetch, middleware, errorHandler, flush };
+}
