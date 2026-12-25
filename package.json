@@ -7,5 +7,5 @@
   "files": ["src"],
   "engines": { "node": ">=18" },
   "scripts": { "test": "node --test" },
-  "license": "UNLICENSED"
+  "license": "MPL-2.0"
 }

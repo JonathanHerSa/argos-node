@@ -36,3 +36,7 @@ las consultas lentas se limitan a 30 por minuto cada uno.
 | `slowTraceMs` | 500 |
 | `traceSampleRate` | 0.05 |
 | `flushMs` | 60000 |
+
+## Licencia
+
+[MPL-2.0](LICENSE).
