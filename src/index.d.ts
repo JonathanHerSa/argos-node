@@ -10,6 +10,7 @@ export interface ArgosOptions {
   slowQueryMs?: number;
   slowTraceMs?: number;
   traceSampleRate?: number;
+  reportUnauthorized?: boolean;
   fetch?: typeof fetch;
 }
 

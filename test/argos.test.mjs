@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { createRequire } from 'node:module';
 import { test } from 'node:test';
 
 import { createArgos } from '../src/index.js';
@@ -111,4 +112,18 @@ test('stops calling after five failures', async () => {
     await argos.flush();
   }
   assert.equal(calls, 5);
+});
+
+test('ignores expired sessions unless asked for them', async () => {
+  for (const [options, expected] of [[{}, 0], [{ reportUnauthorized: true }, 1]]) {
+    const { argos, bodies } = setup(options);
+    await serve(argos, request(), 401);
+    await argos.flush();
+    assert.equal(bodies('security').length, expected);
+  }
+});
+
+test('loads with require, as a compiled NestJS does', () => {
+  const require = createRequire(import.meta.url);
+  assert.equal(typeof require('..').createArgos, 'function');
 });

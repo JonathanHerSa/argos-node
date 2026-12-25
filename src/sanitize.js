@@ -1,3 +1,5 @@
+'use strict';
+
 const SECRETS = [
   [/eyJ[\w-]+\.[\w-]+\.[\w-]+/g, '[jwt]'],
   [/bearer\s+[\w.-]+/gi, 'Bearer [token]'],
@@ -6,11 +8,11 @@ const SECRETS = [
   [/\b\d{13,19}\b/g, '[card]'],
 ];
 
-export const clean = (value, max) =>
+const clean = (value, max) =>
   SECRETS.reduce((text, [pattern, label]) => text.replace(pattern, label), String(value)).slice(0, max);
 
 /** Literals become `?`: what was asked, never for whom. */
-export const cleanSql = (sql, max = 600) =>
+const cleanSql = (sql, max = 600) =>
   String(sql)
     .replace(/'(?:[^'\\]|\\.|'')*'/g, '?')
     .replace(/"(?:[^"\\]|\\.)*@(?:[^"\\]|\\.)*"/g, '?')
@@ -18,3 +20,5 @@ export const cleanSql = (sql, max = 600) =>
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, max);
+
+module.exports = { clean, cleanSql };

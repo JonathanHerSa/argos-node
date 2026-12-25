@@ -3,6 +3,12 @@
 Manda errores, rendimiento, consultas lentas, seguridad y trazas de una app de Node (18 o más) a Argos. Sin
 dependencias. Sin `ARGOS_URL` y `ARGOS_INGEST_TOKEN` no hace nada, y nunca interrumpe la app.
 
+## Instalación
+
+```bash
+npm install github:JonathanHerSa/argos-node#v0.1.0
+```
+
 ## Uso con Express o Nest
 
 ```js
@@ -22,6 +28,20 @@ await argos.flush();                                  // antes de terminar el pr
 
 En Nest, `errorHandler()` no ve las excepciones: llama a `captureError` desde tu filtro global.
 
+## Uso con Next.js
+
+En `instrumentation.ts`, para los errores del servidor:
+
+```ts
+export async function onRequestError(error, request, context) {
+  if (process.env.NEXT_RUNTIME !== 'nodejs') return;
+  const { createArgos } = await import('@t3zcadev/argos-node');
+  const argos = createArgos({ platform: 'nextjs', flushMs: 0 });
+  argos.captureError(error, { route: context.routePath, method: request.method, statusCode: 500 });
+  await argos.flush();
+}
+```
+
 ## Qué no sale
 
 Valores de las consultas, URLs reales, cuerpos, cabeceras, correos, tokens ni números de tarjeta. Los errores y
@@ -36,6 +56,7 @@ las consultas lentas se limitan a 30 por minuto cada uno.
 | `slowTraceMs` | 500 |
 | `traceSampleRate` | 0.05 |
 | `flushMs` | 60000 |
+| `reportUnauthorized` (manda también los 401) | `false` |
 
 ## Licencia
 

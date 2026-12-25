@@ -1,8 +1,10 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
-import { randomBytes } from 'node:crypto';
+'use strict';
 
-import { createClient } from './client.js';
-import { clean, cleanSql } from './sanitize.js';
+const { AsyncLocalStorage } = require('node:async_hooks');
+const { randomBytes } = require('node:crypto');
+
+const { createClient } = require('./client.js');
+const { clean, cleanSql } = require('./sanitize.js');
 
 const MAX_PER_MINUTE = 30;
 const MAX_STEPS = 100;
@@ -30,7 +32,7 @@ function userIdOf(user) {
   return text && !text.includes('@') ? text.slice(0, 200) : undefined;
 }
 
-export function createArgos(options = {}) {
+function createArgos(options = {}) {
   const config = {
     url: process.env.ARGOS_URL ?? '',
     token: process.env.ARGOS_INGEST_TOKEN ?? '',
@@ -42,6 +44,7 @@ export function createArgos(options = {}) {
     slowQueryMs: 1000,
     slowTraceMs: 500,
     traceSampleRate: 0.05,
+    reportUnauthorized: false,
     fetch: globalThis.fetch,
     ...options,
   };
@@ -195,7 +198,7 @@ export function createArgos(options = {}) {
           const end = now();
           summarize(request.method, route, end - started, status >= 500);
           sendTrace(request.method, route, status, started, end, store.steps);
-          if (status === 403 || status === 401) {
+          if (status === 403 || (status === 401 && config.reportUnauthorized)) {
             securityEvent({
               type: status === 403 ? 'forbidden' : 'unauthorized',
               ip: request.ip,
@@ -251,3 +254,5 @@ export function createArgos(options = {}) {
 
   return { active, captureError, query, securityEvent, instrumentFetch, middleware, errorHandler, flush };
 }
+
+module.exports = { createArgos };

@@ -1,10 +1,12 @@
+'use strict';
+
 const FAILURES_TO_OPEN = 5;
 const OPEN_MS = 60_000;
 /** Argos refuses bodies over 100 kB. */
 const MAX_BYTES = 90_000;
 
 /** The only way out. Never throws; after five failures in a row it stays quiet for a minute. */
-export function createClient({ url, token, timeoutMs, fetch: send }) {
+function createClient({ url, token, timeoutMs, fetch: send }) {
   const base = url.replace(/\/+$/, '');
   const pending = new Set();
   let failures = 0;
@@ -44,3 +46,5 @@ export function createClient({ url, token, timeoutMs, fetch: send }) {
     settle: () => Promise.all(pending),
   };
 }
+
+module.exports = { createClient };
