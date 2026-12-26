@@ -42,6 +42,8 @@ function createArgos(options = {}) {
     timeoutMs: 2000,
     flushMs: 60_000,
     slowQueryMs: 1000,
+    /** Report slow queries run outside a request or `job()`. Off: on request-billed hosts the CPU stops there. */
+    backgroundSlowQueries: false,
     slowTraceMs: 500,
     traceSampleRate: 0.05,
     reportUnauthorized: false,
@@ -115,6 +117,7 @@ function createArgos(options = {}) {
     safely(() => {
       const text = cleanSql(sql);
       step(`${text.split(' ')[0]} ${system}`, milliseconds, false, { 'db.system': system, 'db.statement': text });
+      if (!config.backgroundSlowQueries && !context.getStore()) return;
       if (milliseconds >= config.slowQueryMs && allowed('slow', config.slowQueriesPerMinute)) {
         client.post('slow-queries', {
           fingerprint: text,
@@ -256,7 +259,7 @@ function createArgos(options = {}) {
     const started = now();
     reportJob(name, 'start', expected);
     try {
-      const result = await work();
+      const result = await context.run({ steps: [], route: () => undefined }, work);
       reportJob(name, 'success', { ...expected, durationMs: Math.round(now() - started) });
       return result;
     } catch (error) {

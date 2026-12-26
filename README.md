@@ -63,6 +63,7 @@ las consultas lentas se limitan a 30 por minuto cada uno.
 |---|---|
 | `url`, `token`, `release` | `ARGOS_URL`, `ARGOS_INGEST_TOKEN`, `ARGOS_RELEASE` |
 | `slowQueryMs` | 1000 |
+| `backgroundSlowQueries` (también las lentas fuera de una petición o de `job()`; apagado donde el CPU se pausa entre peticiones) | `false` |
 | `slowTraceMs` | 500 |
 | `traceSampleRate` | 0.05 |
 | `flushMs` | 60000 |

@@ -8,6 +8,8 @@ export interface ArgosOptions {
   timeoutMs?: number;
   flushMs?: number;
   slowQueryMs?: number;
+  /** Also report slow queries run outside a request or `job()`. */
+  backgroundSlowQueries?: boolean;
   slowTraceMs?: number;
   traceSampleRate?: number;
   reportUnauthorized?: boolean;

@@ -88,8 +88,17 @@ test('does not trace a fast healthy request outside the sample', async () => {
   assert.equal(bodies('otlp/v1/traces').length, 0);
 });
 
-test('reports slow queries and derives security events', async () => {
+test('leaves out slow queries run outside a request or a job', async () => {
   const { argos, bodies } = setup({ slowQueryMs: 100 });
+  argos.query('select polling', 250);
+  await serve(argos, request(), 200, async () => argos.query('select in_request', 250));
+  await argos.job('nightly', async () => argos.query('select in_job', 250));
+  await argos.flush();
+  assert.deepEqual(bodies('slow-queries').map((query) => query.fingerprint), ['select in_request', 'select in_job']);
+});
+
+test('reports slow queries and derives security events', async () => {
+  const { argos, bodies } = setup({ slowQueryMs: 100, backgroundSlowQueries: true });
   argos.query('select * from t where id = 5', 20);
   argos.query('select * from t where id = 5', 250);
   await serve(argos, request({ user: { id: 7 } }), 403);
