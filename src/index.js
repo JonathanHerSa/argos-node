@@ -48,6 +48,8 @@ function createArgos(options = {}) {
     performanceSummary: true,
     securityEvents: true,
     errors: true,
+    /** Report scheduled jobs: `job()` and requests made by Google Cloud Scheduler. */
+    jobs: true,
     errorsPerMinute: MAX_PER_MINUTE,
     slowQueriesPerMinute: MAX_PER_MINUTE,
     perfSampleRate: 1,
@@ -239,6 +241,32 @@ function createArgos(options = {}) {
     client.post('otlp/v1/traces', { resourceSpans: [{ scopeSpans: [{ spans: [root, ...children] }] }] });
   }
 
+  function reportJob(name, state, extra = {}) {
+    safely(() => {
+      if (config.jobs) client.post('jobs', { name: String(name).slice(0, 200), state, ...extra });
+    });
+  }
+
+  /**
+   * Runs a scheduled job telling Argos it started and how it ended. With `schedule` (cron) Argos also notices when it
+   * stops running. The result and the errors of `work` pass through untouched.
+   */
+  async function job(name, work, { schedule, timezone, graceMinutes } = {}) {
+    const expected = { schedule, timezone, graceMinutes };
+    const started = now();
+    reportJob(name, 'start', expected);
+    try {
+      const result = await work();
+      reportJob(name, 'success', { ...expected, durationMs: Math.round(now() - started) });
+      return result;
+    } catch (error) {
+      // Only the kind of error: its message can carry values.
+      const message = (error?.constructor?.name ?? 'Error').slice(0, 200);
+      reportJob(name, 'failed', { ...expected, durationMs: Math.round(now() - started), message });
+      throw error;
+    }
+  }
+
   function denied({ request, response }) {
     const status = response.statusCode;
     if (status !== 403 && !(status === 401 && config.reportUnauthorized)) return undefined;
@@ -259,6 +287,13 @@ function createArgos(options = {}) {
           const end = now();
           if (config.performanceSummary) summarize(request.method, route, end - started, status >= 500);
           sendTrace(request.method, route, status, started, end, store.steps);
+          if (/Google-Cloud-Scheduler/i.test(request.headers?.['user-agent'] ?? '')) {
+            const failed = status >= 400;
+            reportJob(`${request.method} ${route}`, failed ? 'failed' : 'success', {
+              durationMs: Math.round(end - started),
+              ...(failed && { message: `HTTP ${status}` }),
+            });
+          }
           if (config.securityEvents) {
             const event = (config.classify ?? denied)({ request, response, route });
             if (event) {
@@ -330,7 +365,7 @@ function createArgos(options = {}) {
 
   if (active && config.flushMs > 0) setInterval(() => void flush(), config.flushMs).unref();
 
-  return { active, captureError, log, loggerFrom, query, securityEvent, instrumentFetch, middleware, errorHandler, flush };
+  return { active, captureError, log, loggerFrom, query, securityEvent, instrumentFetch, job, middleware, errorHandler, flush };
 }
 
 module.exports = { createArgos };

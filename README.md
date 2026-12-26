@@ -44,6 +44,14 @@ export async function onRequestError(error, request, context) {
 }
 ```
 
+## Tareas programadas
+
+```js
+await argos.job('purga', () => purgar(), { schedule: '0 3 * * *', timezone: 'America/Mexico_City' });
+```
+
+Argos abre un incidente si la tarea falla o si no avisa a tiempo. Las peticiones de Cloud Scheduler se reportan solas como `METHOD /ruta` (su horario se define en Argos). `jobs: false` lo apaga. Requiere Argos con `/ingest/jobs`.
+
 ## Qué no sale
 
 Valores de las consultas, URLs reales, cuerpos, cabeceras, correos, tokens ni números de tarjeta. Los errores y

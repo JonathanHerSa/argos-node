@@ -14,6 +14,7 @@ export interface ArgosOptions {
   performanceSummary?: boolean;
   securityEvents?: boolean;
   errors?: boolean;
+  jobs?: boolean;
   errorsPerMinute?: number;
   slowQueriesPerMinute?: number;
   perfSampleRate?: number;
@@ -49,6 +50,7 @@ export interface Argos {
   query(sql: string, milliseconds: number, system?: string): void;
   securityEvent(event: SecurityEvent): void;
   instrumentFetch(original?: typeof fetch): typeof fetch;
+  job<T>(name: string, work: () => T | Promise<T>, expected?: { schedule?: string; timezone?: string; graceMinutes?: number }): Promise<T>;
   middleware(): (request: any, response: any, next: (error?: unknown) => void) => void;
   errorHandler(): (error: any, request: any, response: any, next: (error?: unknown) => void) => void;
   flush(): Promise<void>;

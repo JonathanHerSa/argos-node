@@ -135,3 +135,26 @@ test('can send traces only, next to an emitter that already reports the rest', a
   await argos.flush();
   assert.deepEqual(sent.map((call) => call.endpoint), ['otlp/v1/traces']);
 });
+
+test('reports a job: start, end and failure, without the error message', async () => {
+  const { argos, bodies } = setup();
+  assert.equal(await argos.job('purge', async () => 7, { schedule: '0 3 * * *' }), 7);
+  await assert.rejects(argos.job('broken', () => Promise.reject(new TypeError('ana@example.com'))), TypeError);
+  await argos.flush();
+
+  const jobs = bodies('jobs');
+  assert.deepEqual(jobs.map((item) => item.state), ['start', 'success', 'start', 'failed']);
+  assert.equal(jobs[1].schedule, '0 3 * * *');
+  assert.equal(jobs[3].message, 'TypeError');
+});
+
+test('a request from Cloud Scheduler is a job, any other is not', async () => {
+  const { argos, bodies } = setup({ traceSampleRate: 0 });
+  await serve(argos, request(), 200);
+  await serve(argos, request({ method: 'POST', headers: { 'user-agent': 'Google-Cloud-Scheduler' } }), 503);
+  await argos.flush();
+
+  assert.deepEqual(bodies('jobs').map(({ name, state, message }) => [name, state, message]), [
+    ['POST /api/facturas/:id', 'failed', 'HTTP 503'],
+  ]);
+});
