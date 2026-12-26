@@ -64,3 +64,11 @@ las consultas lentas se limitan a 30 por minuto cada uno.
 ## Licencia
 
 [MPL-2.0](LICENSE).
+
+## Desde 0.3.0
+
+- **Logs:** `argos.log('warn', mensaje, contexto)`, o en Nest `app.useLogger(new (argos.loggerFrom(ConsoleLogger))())`. Salen en lotes.
+- **Reintento:** lo que Argos no recibe se guarda en memoria (hasta 100 envíos) y sale con el siguiente que funcione o con `flush()`; el motivo queda en los logs de Argos.
+- **Reglas propias de seguridad:** `classify({ request, response, route })` devuelve el evento o `undefined` y reemplaza la regla de 401/403.
+- **Apagar y limitar:** `errors`, `performanceSummary`, `securityEvents`, `errorsPerMinute`, `slowQueriesPerMinute`, `perfSampleRate`.
+- Llame `await argos.flush()` antes de que termine el proceso.

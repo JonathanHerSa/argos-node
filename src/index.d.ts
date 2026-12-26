@@ -13,6 +13,12 @@ export interface ArgosOptions {
   reportUnauthorized?: boolean;
   performanceSummary?: boolean;
   securityEvents?: boolean;
+  errors?: boolean;
+  errorsPerMinute?: number;
+  slowQueriesPerMinute?: number;
+  perfSampleRate?: number;
+  logFlushMs?: number;
+  classify?: (input: { request: any; response: any; route: string }) => Omit<SecurityEvent, 'ip'> | undefined;
   fetch?: typeof fetch;
 }
 
@@ -38,6 +44,8 @@ export interface SecurityEvent {
 export interface Argos {
   readonly active: boolean;
   captureError(error: unknown, details?: ErrorDetails): void;
+  log(level: 'warn' | 'error' | 'fatal', message: unknown, context?: string): void;
+  loggerFrom<T extends new (...args: any[]) => object>(base: T): T;
   query(sql: string, milliseconds: number, system?: string): void;
   securityEvent(event: SecurityEvent): void;
   instrumentFetch(original?: typeof fetch): typeof fetch;

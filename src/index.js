@@ -47,6 +47,13 @@ function createArgos(options = {}) {
     reportUnauthorized: false,
     performanceSummary: true,
     securityEvents: true,
+    errors: true,
+    errorsPerMinute: MAX_PER_MINUTE,
+    slowQueriesPerMinute: MAX_PER_MINUTE,
+    perfSampleRate: 1,
+    logFlushMs: 5_000,
+    /** ({ request, response, route }) => event | undefined. Replaces the default 401/403 rule. */
+    classify: undefined,
     fetch: globalThis.fetch,
     ...options,
   };
@@ -58,11 +65,11 @@ function createArgos(options = {}) {
   const budgets = {};
 
   /** A storm of the same failure must not become a storm towards Argos. */
-  function allowed(kind) {
+  function allowed(kind, limit) {
     const minute = Math.floor(Date.now() / 60_000);
     const budget = budgets[kind]?.minute === minute ? budgets[kind] : (budgets[kind] = { minute, used: 0 });
     budget.used += 1;
-    return budget.used <= MAX_PER_MINUTE;
+    return budget.used <= limit;
   }
 
   const safely = (work) => {
@@ -82,7 +89,7 @@ function createArgos(options = {}) {
 
   function captureError(error, details = {}) {
     safely(() => {
-      if (!allowed('errors')) return;
+      if (!config.errors || !allowed('errors', config.errorsPerMinute)) return;
       const thrown = error instanceof Error ? error : new Error(String(error));
       client.post('errors', {
         occurredAt: new Date().toISOString(),
@@ -106,7 +113,7 @@ function createArgos(options = {}) {
     safely(() => {
       const text = cleanSql(sql);
       step(`${text.split(' ')[0]} ${system}`, milliseconds, false, { 'db.system': system, 'db.statement': text });
-      if (milliseconds >= config.slowQueryMs && allowed('slow')) {
+      if (milliseconds >= config.slowQueryMs && allowed('slow', config.slowQueriesPerMinute)) {
         client.post('slow-queries', {
           fingerprint: text,
           durationMs: Math.round(milliseconds),
@@ -121,6 +128,51 @@ function createArgos(options = {}) {
       if (!event.ip || events.length >= MAX_EVENTS) return;
       events.push({ occurredAt: new Date().toISOString(), ...event });
     });
+  }
+
+  let records = [];
+  let logTimer;
+
+  function sendLogs() {
+    clearTimeout(logTimer);
+    logTimer = undefined;
+    while (records.length > 0) {
+      client.post('logs', {
+        records: records.splice(0, 40),
+        environment: config.environment.slice(0, 40),
+        release: config.release.slice(0, 80) || undefined,
+      });
+    }
+  }
+
+  /** `level` is warn, error or fatal; `context` is the class or module that says it. */
+  function log(level, message, context) {
+    safely(() => {
+      // Argos must not feed back into itself.
+      if (context?.startsWith('Argos')) return;
+      const text = message instanceof Error ? message.message : typeof message === 'string' ? message : JSON.stringify(message);
+      records.push({
+        level,
+        message: clean(text ?? '', 1000),
+        at: new Date().toISOString(),
+        attributes: context ? { context: context.slice(0, 100) } : undefined,
+      });
+      if (records.length >= 40) sendLogs();
+      else if (config.logFlushMs > 0) logTimer ??= setTimeout(() => safely(sendLogs), config.logFlushMs).unref();
+    });
+  }
+
+  /** Nest's `ConsoleLogger`, or any class with warn/error/fatal, that also sends those to Argos. */
+  function loggerFrom(Base) {
+    const last = (rest) => (typeof rest.at(-1) === 'string' ? rest.at(-1) : undefined);
+    const shipping = (level) =>
+      function (message, ...rest) {
+        Base.prototype[level].call(this, message, ...rest);
+        log(level, message, last(rest));
+      };
+    const Logger = class extends Base {};
+    for (const level of ['warn', 'error', 'fatal']) Logger.prototype[level] = shipping(level);
+    return Logger;
   }
 
   function instrumentFetch(original = globalThis.fetch) {
@@ -155,6 +207,7 @@ function createArgos(options = {}) {
     }
     bucket.count += 1;
     if (failed) bucket.errorCount += 1;
+    if (config.perfSampleRate < 1 && bucket.samples.length > 0 && Math.random() >= config.perfSampleRate) return;
     if (bucket.samples.length < MAX_SAMPLES) bucket.samples.push(milliseconds);
     else bucket.samples[Math.floor(Math.random() * MAX_SAMPLES)] = milliseconds;
   }
@@ -186,6 +239,12 @@ function createArgos(options = {}) {
     client.post('otlp/v1/traces', { resourceSpans: [{ scopeSpans: [{ spans: [root, ...children] }] }] });
   }
 
+  function denied({ request, response }) {
+    const status = response.statusCode;
+    if (status !== 403 && !(status === 401 && config.reportUnauthorized)) return undefined;
+    return { type: status === 403 ? 'forbidden' : 'unauthorized', userId: userIdOf(request.user) };
+  }
+
   /** Express, Nest on Express, or anything with `(req, res, next)`. Mount it first. */
   function middleware() {
     return (request, response, next) => {
@@ -200,15 +259,17 @@ function createArgos(options = {}) {
           const end = now();
           if (config.performanceSummary) summarize(request.method, route, end - started, status >= 500);
           sendTrace(request.method, route, status, started, end, store.steps);
-          if (config.securityEvents && (status === 403 || (status === 401 && config.reportUnauthorized))) {
-            securityEvent({
-              type: status === 403 ? 'forbidden' : 'unauthorized',
-              ip: request.ip,
-              userId: userIdOf(request.user),
-              userAgent: request.headers?.['user-agent']?.slice(0, 500),
-              route,
-              statusCode: status,
-            });
+          if (config.securityEvents) {
+            const event = (config.classify ?? denied)({ request, response, route });
+            if (event) {
+              securityEvent({
+                userAgent: request.headers?.['user-agent']?.slice(0, 500),
+                ...event,
+                ip: request.ip,
+                route,
+                statusCode: status,
+              });
+            }
           }
         }),
       );
@@ -234,27 +295,42 @@ function createArgos(options = {}) {
 
   /** Sends what is accumulated and waits for it. Call it before the process ends. */
   async function flush() {
+    const summaries = [];
     safely(() => {
-      const items = [];
+      sendLogs();
+      const due = [];
       for (const [key, bucket] of routes) {
-        if (bucket.sent !== bucket.count) {
-          const sorted = [...bucket.samples].sort((a, b) => a - b);
-          const { route, method, hourBucket, count, errorCount } = bucket;
-          const at = (p) => Math.round(percentile(sorted, p));
-          items.push({ route, method, hourBucket, count, errorCount, p50Ms: at(50), p95Ms: at(95), p99Ms: at(99) });
-          bucket.sent = bucket.count;
-        }
-        if (bucket.hourBucket !== hourOf(new Date())) routes.delete(key);
+        if (bucket.sent !== bucket.count) due.push([key, bucket, bucket.count]);
+        else if (bucket.hourBucket !== hourOf(new Date())) routes.delete(key);
       }
-      for (let from = 0; from < items.length; from += 200) client.post('performance', { items: items.slice(from, from + 200) });
+      for (let from = 0; from < due.length; from += 200) {
+        const batch = due.slice(from, from + 200);
+        const items = batch.map(([, bucket, count]) => {
+          const sorted = [...bucket.samples].sort((a, b) => a - b);
+          const { route, method, hourBucket, errorCount } = bucket;
+          const at = (p) => Math.round(percentile(sorted, p));
+          return { route, method, hourBucket, count, errorCount, p50Ms: at(50), p95Ms: at(95), p99Ms: at(99) };
+        });
+        // Not queued for retry: a later summary of the same hour must not be overwritten by an older one.
+        summaries.push(
+          client.post('performance', { items }, { retry: false }).then((result) => {
+            if (result === 'unavailable') return;
+            for (const [key, bucket, count] of batch) {
+              bucket.sent = count;
+              if (bucket.hourBucket !== hourOf(new Date())) routes.delete(key);
+            }
+          }),
+        );
+      }
       while (events.length > 0) client.post('security', { events: events.splice(0, 200) });
     });
+    await Promise.all(summaries);
     await client?.settle();
   }
 
   if (active && config.flushMs > 0) setInterval(() => void flush(), config.flushMs).unref();
 
-  return { active, captureError, query, securityEvent, instrumentFetch, middleware, errorHandler, flush };
+  return { active, captureError, log, loggerFrom, query, securityEvent, instrumentFetch, middleware, errorHandler, flush };
 }
 
 module.exports = { createArgos };
