@@ -65,7 +65,7 @@ las consultas lentas se limitan a 30 por minuto cada uno.
 | `slowQueryMs` | 1000 |
 | `backgroundSlowQueries` (también las lentas fuera de una petición o de `job()`; apagado donde el CPU se pausa entre peticiones) | `false` |
 | `slowTraceMs` | 500 |
-| `traceSampleRate` | 0.05 |
+| `traceSampleRate` (en porcentajes enteros; se decide por el `traceId`) | 0.05 |
 | `flushMs` | 60000 |
 | `reportUnauthorized` (manda también los 401) | `false` |
 | `performanceSummary`, `securityEvents` | `true`; ponlos en `false` si otro emisor ya los manda y solo quieres trazas |
@@ -81,3 +81,9 @@ las consultas lentas se limitan a 30 por minuto cada uno.
 - **Reglas propias de seguridad:** `classify({ request, response, route })` devuelve el evento o `undefined` y reemplaza la regla de 401/403.
 - **Apagar y limitar:** `errors`, `performanceSummary`, `securityEvents`, `errorsPerMinute`, `slowQueriesPerMinute`, `perfSampleRate`.
 - Llame `await argos.flush()` antes de que termine el proceso.
+
+## Desde 0.5.0
+
+- **Contexto de traza W3C:** una petición con `traceparent` válido continúa esa traza; las llamadas de `instrumentFetch()` hechas durante la petición lo envían (sin pisar el que pongas tú).
+- **Correlación:** los errores llevan `traceId` y los logs `traceId` y `spanId`. Requiere Argos con `traceId` en `/ingest/errors`.
+- **Muestreo:** es el mismo en todos los servicios con igual `traceSampleRate`; las peticiones fallidas o lentas se mandan siempre.

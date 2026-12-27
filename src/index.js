@@ -16,6 +16,9 @@ const now = () => performance.timeOrigin + performance.now();
 const nanos = (ms) => `${Math.round(ms * 1000)}000`;
 const hourOf = (date) => `${date.toISOString().slice(0, 13)}:00:00Z`;
 const percentile = (sorted, p) => sorted[Math.max(0, Math.ceil((p / 100) * sorted.length) - 1)];
+const newId = (bytes) => randomBytes(bytes).toString('hex');
+/** W3C trace context; all-zero ids are invalid. */
+const TRACEPARENT = /^00-(?!0{32})([0-9a-f]{32})-(?!0{16})([0-9a-f]{16})-[0-9a-f]{2}$/;
 const attributes = (values) =>
   Object.entries(values).map(([key, value]) => ({ key, value: { stringValue: String(value) } }));
 
@@ -76,6 +79,9 @@ function createArgos(options = {}) {
     return budget.used <= limit;
   }
 
+  /** Decided by the traceId, so every service of a trace keeps the same share. */
+  const sampled = (traceId) => parseInt(traceId.slice(-8), 16) % 100 < Math.round(config.traceSampleRate * 100);
+
   const safely = (work) => {
     try {
       if (client) work();
@@ -84,11 +90,11 @@ function createArgos(options = {}) {
     }
   };
 
-  function step(name, milliseconds, failed, values) {
+  function step(name, milliseconds, failed, values, spanId) {
     const store = context.getStore();
     if (!store || store.steps.length >= MAX_STEPS) return;
     const end = now();
-    store.steps.push({ name, start: end - milliseconds, end, failed, values });
+    store.steps.push({ name, start: end - milliseconds, end, failed, values, spanId });
   }
 
   function captureError(error, details = {}) {
@@ -108,6 +114,7 @@ function createArgos(options = {}) {
         environment: config.environment.slice(0, 100),
         release: config.release.slice(0, 100) || undefined,
         platform: config.platform,
+        traceId: context.getStore()?.traceId,
       });
     });
   }
@@ -150,17 +157,20 @@ function createArgos(options = {}) {
     }
   }
 
-  /** `level` is warn, error or fatal; `context` is the class or module that says it. */
-  function log(level, message, context) {
+  /** `level` is warn, error or fatal; `source` is the class or module that says it. */
+  function log(level, message, source) {
     safely(() => {
       // Argos must not feed back into itself.
-      if (context?.startsWith('Argos')) return;
+      if (source?.startsWith('Argos')) return;
+      const request = context.getStore();
       const text = message instanceof Error ? message.message : typeof message === 'string' ? message : JSON.stringify(message);
       records.push({
         level,
         message: clean(text ?? '', 1000),
         at: new Date().toISOString(),
-        attributes: context ? { context: context.slice(0, 100) } : undefined,
+        attributes: source ? { context: source.slice(0, 100) } : undefined,
+        traceId: request?.traceId,
+        spanId: request?.spanId,
       });
       if (records.length >= 40) sendLogs();
       else if (config.logFlushMs > 0) logTimer ??= setTimeout(() => safely(sendLogs), config.logFlushMs).unref();
@@ -180,12 +190,29 @@ function createArgos(options = {}) {
     return Logger;
   }
 
+  /** `init` with the `traceparent` of this call; a header set by the caller stays. */
+  function traced(input, init, spanId) {
+    const store = context.getStore();
+    if (!client || !store?.traceId) return init;
+    try {
+      const headers = new Headers(init?.headers ?? input.headers);
+      if (headers.has('traceparent')) return init;
+      // Past the step limit this call has no span of its own: the request is the parent.
+      const parent = store.steps.length < MAX_STEPS ? spanId : store.spanId;
+      headers.set('traceparent', `00-${store.traceId}-${parent}-${sampled(store.traceId) ? '01' : '00'}`);
+      return { ...init, headers };
+    } catch {
+      return init;
+    }
+  }
+
   function instrumentFetch(original = globalThis.fetch) {
     return async (input, init) => {
       const started = now();
+      const spanId = newId(8);
       let status;
       try {
-        const response = await original(input, init);
+        const response = await original(input, traced(input, init, spanId));
         status = response.status;
         return response;
       } finally {
@@ -196,7 +223,7 @@ function createArgos(options = {}) {
             'http.request.method': method,
             'server.address': host,
             ...(status && { 'http.response.status_code': status }),
-          });
+          }, spanId);
         });
       }
     };
@@ -217,11 +244,9 @@ function createArgos(options = {}) {
     else bucket.samples[Math.floor(Math.random() * MAX_SAMPLES)] = milliseconds;
   }
 
-  function sendTrace(method, route, status, start, end, steps) {
+  function sendTrace(method, route, status, start, end, { traceId, spanId: rootId, parentSpanId, steps }) {
     const failed = status >= 500;
-    if (!failed && end - start < config.slowTraceMs && Math.random() >= config.traceSampleRate) return;
-    const traceId = randomBytes(16).toString('hex');
-    const rootId = randomBytes(8).toString('hex');
+    if (!failed && end - start < config.slowTraceMs && !sampled(traceId)) return;
     const span = (spanId, parentSpanId, name, kind, from, to, error, values) => ({
       traceId,
       spanId,
@@ -233,13 +258,13 @@ function createArgos(options = {}) {
       status: { code: error ? 2 : 1 },
       attributes: attributes(values),
     });
-    const root = span(rootId, undefined, `${method} ${route}`, 2, start, end, failed, {
+    const root = span(rootId, parentSpanId, `${method} ${route}`, 2, start, end, failed, {
       'http.request.method': method,
       'http.route': route,
       'http.response.status_code': status,
     });
     const children = steps.map((item) =>
-      span(randomBytes(8).toString('hex'), rootId, item.name, 3, Math.max(start, item.start), item.end, item.failed, item.values),
+      span(item.spanId ?? newId(8), rootId, item.name, 3, Math.max(start, item.start), item.end, item.failed, item.values),
     );
     client.post('otlp/v1/traces', { resourceSpans: [{ scopeSpans: [{ spans: [root, ...children] }] }] });
   }
@@ -259,7 +284,9 @@ function createArgos(options = {}) {
     const started = now();
     reportJob(name, 'start', expected);
     try {
-      const result = await context.run({ steps: [], route: () => undefined }, work);
+      // Inside a request the job stays in its trace.
+      const outer = context.getStore();
+      const result = await context.run({ ...outer, steps: outer?.steps ?? [], route: () => undefined }, work);
       reportJob(name, 'success', { ...expected, durationMs: Math.round(now() - started) });
       return result;
     } catch (error) {
@@ -280,7 +307,9 @@ function createArgos(options = {}) {
   function middleware() {
     return (request, response, next) => {
       if (!client) return next();
-      const store = { steps: [], route: () => routeOf(request) };
+      const header = request.headers?.traceparent;
+      const [, traceId = newId(16), parentSpanId] = (typeof header === 'string' && TRACEPARENT.exec(header)) || [];
+      const store = { traceId, spanId: newId(8), parentSpanId, steps: [], route: () => routeOf(request) };
       const started = now();
       response.once('finish', () =>
         safely(() => {
@@ -289,7 +318,7 @@ function createArgos(options = {}) {
           const status = response.statusCode;
           const end = now();
           if (config.performanceSummary) summarize(request.method, route, end - started, status >= 500);
-          sendTrace(request.method, route, status, started, end, store.steps);
+          sendTrace(request.method, route, status, started, end, store);
           if (/Google-Cloud-Scheduler/i.test(request.headers?.['user-agent'] ?? '')) {
             const failed = status >= 400;
             reportJob(`${request.method} ${route}`, failed ? 'failed' : 'success', {
