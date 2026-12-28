@@ -44,11 +44,17 @@ export interface SecurityEvent {
   occurredAt?: string;
 }
 
+/** Labels of a metric: few possible values, never ids or e-mails. */
+export type MetricAttributes = Record<string, string | number | boolean>;
+
 export interface Argos {
   readonly active: boolean;
   captureError(error: unknown, details?: ErrorDetails): void;
   log(level: 'warn' | 'error' | 'fatal', message: unknown, context?: string): void;
   loggerFrom<T extends new (...args: any[]) => object>(base: T): T;
+  count(name: string, value?: number, attributes?: MetricAttributes): void;
+  gauge(name: string, value: number, attributes?: MetricAttributes): void;
+  timing(name: string, milliseconds: number, attributes?: MetricAttributes): void;
   query(sql: string, milliseconds: number, system?: string): void;
   securityEvent(event: SecurityEvent): void;
   instrumentFetch(original?: typeof fetch): typeof fetch;

@@ -4,6 +4,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { randomBytes } = require('node:crypto');
 
 const { createClient } = require('./client.js');
+const { createMetrics } = require('./metrics.js');
 const { clean, cleanSql } = require('./sanitize.js');
 
 const MAX_PER_MINUTE = 30;
@@ -68,6 +69,7 @@ function createArgos(options = {}) {
   const client = active ? createClient(config) : null;
   const context = new AsyncLocalStorage();
   const routes = new Map();
+  const metrics = createMetrics();
   let events = [];
   const budgets = {};
 
@@ -269,6 +271,11 @@ function createArgos(options = {}) {
     client.post('otlp/v1/traces', { resourceSpans: [{ scopeSpans: [{ spans: [root, ...children] }] }] });
   }
 
+  /** Custom metrics: added up in memory and sent with the next `flush()`. */
+  const count = (name, value, attributes) => safely(() => metrics.count(name, value, attributes));
+  const gauge = (name, value, attributes) => safely(() => metrics.gauge(name, value, attributes));
+  const timing = (name, milliseconds, attributes) => safely(() => metrics.timing(name, milliseconds, attributes));
+
   function reportJob(name, state, extra = {}) {
     safely(() => {
       if (config.jobs) client.post('jobs', { name: String(name).slice(0, 200), state, ...extra });
@@ -390,6 +397,7 @@ function createArgos(options = {}) {
         );
       }
       while (events.length > 0) client.post('security', { events: events.splice(0, 200) });
+      for (const points of metrics.drain()) client.post('metrics', { points });
     });
     await Promise.all(summaries);
     await client?.settle();
@@ -397,7 +405,7 @@ function createArgos(options = {}) {
 
   if (active && config.flushMs > 0) setInterval(() => void flush(), config.flushMs).unref();
 
-  return { active, captureError, log, loggerFrom, query, securityEvent, instrumentFetch, job, middleware, errorHandler, flush };
+  return { active, captureError, log, count, gauge, timing, loggerFrom, query, securityEvent, instrumentFetch, job, middleware, errorHandler, flush };
 }
 
 module.exports = { createArgos };

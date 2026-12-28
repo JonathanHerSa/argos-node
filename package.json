@@ -1,7 +1,7 @@
 {
   "name": "@t3zcadev/argos-node",
-  "version": "0.5.0",
-  "description": "Errores, rendimiento, consultas lentas, seguridad y trazas de Node hacia Argos.",
+  "version": "0.6.0",
+  "description": "Errores, rendimiento, consultas lentas, seguridad, trazas y métricas de Node hacia Argos.",
   "type": "commonjs",
   "main": "./src/index.js",
   "types": "./src/index.d.ts",

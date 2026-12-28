@@ -1,12 +1,12 @@
 # @t3zcadev/argos-node
 
-Manda errores, rendimiento, consultas lentas, seguridad y trazas de una app de Node (18 o más) a Argos. Sin
+Manda errores, rendimiento, consultas lentas, seguridad, trazas y métricas propias de una app de Node (18 o más) a Argos. Sin
 dependencias. Sin `ARGOS_URL` y `ARGOS_INGEST_TOKEN` no hace nada, y nunca interrumpe la app.
 
 ## Instalación
 
 ```bash
-npm install https://github.com/JonathanHerSa/argos-node/archive/refs/tags/v0.2.0.tar.gz
+npm install https://github.com/JonathanHerSa/argos-node/archive/refs/tags/v0.6.0.tar.gz
 ```
 
 La dirección del archivo funciona también en imágenes sin git, como `node:slim`.
@@ -43,6 +43,24 @@ export async function onRequestError(error, request, context) {
   await argos.flush();
 }
 ```
+
+## Métricas propias
+
+```js
+argos.count('pedidos.creados');                          // suma; el valor por omisión es 1
+argos.gauge('cola.pendientes', 12, { cola: 'correo' });  // se queda con el último valor
+argos.timing('pdf.generar', milliseconds);               // pdf.generar.count, .p50 y .p95 (ms)
+```
+
+Se acumulan en memoria y salen con `flush()` (cada `flushMs`, 60 segundos). Los percentiles son de lo medido en esa
+ventana por ese proceso, sobre una muestra de hasta 1000 valores; Argos promedia los de varias instancias.
+
+- El nombre empieza con letra y solo lleva letras ASCII, números, `_`, `.`, `-` y `/` (hasta 120; en `timing`, 114).
+  Lo que no cumpla se descarta.
+- Las etiquetas son texto, número o booleano, hasta 8. Úsalas con pocos valores posibles, nunca ids ni correos.
+- Hasta 100 series distintas (nombre y etiquetas) por ventana; las demás se descartan. Argos además limita las series
+  por sistema.
+- Con `flushMs: 0` (como en el ejemplo de Next.js) no salen hasta que llames `flush()`.
 
 ## Tareas programadas
 
@@ -87,3 +105,7 @@ las consultas lentas se limitan a 30 por minuto cada uno.
 - **Contexto de traza W3C:** una petición con `traceparent` válido continúa esa traza; las llamadas de `instrumentFetch()` hechas durante la petición lo envían (sin pisar el que pongas tú).
 - **Correlación:** los errores llevan `traceId` y los logs `traceId` y `spanId`. Requiere Argos con `traceId` en `/ingest/errors`.
 - **Muestreo:** es el mismo en todos los servicios con igual `traceSampleRate`; las peticiones fallidas o lentas se mandan siempre.
+
+## Desde 0.6.0
+
+- **Métricas propias:** `count`, `gauge` y `timing`. Requiere Argos con `/ingest/metrics`.
